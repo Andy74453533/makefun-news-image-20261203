@@ -1,88 +1,144 @@
-// "The World Today" — 3 December 2026 (Node 22, standard library only).
-// The entry image sits beside this file as entry.png; the program copies it to
-// /output/entry.png, and outside the grader MAKEFUN_OUTPUT_DIR stands in for
-// /output:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// The World Today — news-image-20261203 entry runner.
 //
-// The gate takes a whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels.
-// This program copies the file, then checks it against those limits; when
-// entry.png is past any of them it prints each violation to stderr and exits
-// non-zero, so a bad picture fails loudly instead of silently passing.
+// Copies the entry picture (entry.png, sitting next to this file) into the
+// output directory given by $MAKEFUN_OUTPUT_DIR (default /output), creating
+// that directory when it does not exist yet.
+//
+// Before and after the copy the picture is checked against the competition
+// gate limits: it must be a PNG or JPEG, no larger than 1 MiB (1,048,576
+// bytes), and no bigger than 1024 x 1024 pixels. Every violated limit is
+// reported on stderr.
+//
+// Exit behavior: exit 0 when every limit passes. When any limit is violated
+// the program still copies the file first (so an output always exists) and
+// then exits non-zero, so a bad entry fails loudly instead of slipping
+// through silently.
+//
+// Node 22, standard library only.
 
-import { copyFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const source = new URL('./entry.png', import.meta.url);
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const dest = join(outDir, 'entry.png');
+const MAX_BYTES = 1_048_576; // 1 MiB
+const MAX_SIDE = 1024; // pixels, either side
+const SOURCE_NAME = "entry.png";
 
-// The grader always provides /output, but a local run may point at a fresh
-// directory: create it rather than failing on a missing folder.
-mkdirSync(outDir, { recursive: true });
-copyFileSync(source, dest);
+const here = dirname(fileURLToPath(import.meta.url));
+const sourcePath = join(here, SOURCE_NAME);
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const destPath = join(outDir, SOURCE_NAME);
 
-const refusals = pictureRefusals(source, { maxBytes: 1048576, maxWidth: 1024, maxHeight: 1024 });
-for (const line of refusals) {
-  console.error(line);
-}
-// A picture past a gate limit must not pass as a good entry: refuse it here
-// with a non-zero exit instead of silently handing the grader a bad file.
-if (refusals.length > 0) {
-  process.exit(1);
-}
+type PictureKind = "png" | "jpeg" | "other";
 
-// ---- picture limits: the same checks the gate applies to entry.png ----
-
-/** One line per gate limit the picture at `file` is past; none when it is within them. */
-function pictureRefusals(file: URL, limits: { maxBytes: number; maxWidth: number; maxHeight: number }): string[] {
-  const fd = openSync(file, 'r');
-  let bytes: number;
-  let head: Buffer;
-  try {
-    bytes = fstatSync(fd).size;
-    head = Buffer.alloc(Math.min(bytes, 4 * 1024 * 1024));
-    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
-  } finally {
-    closeSync(fd);
+function sniffKind(bytes: Buffer): PictureKind {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+    bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a &&
+    bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) {
+    return "png";
   }
-  const name = file.pathname.slice(file.pathname.lastIndexOf('/') + 1);
-  const size = pictureSize(head);
-  const found: string[] = [];
-  if (bytes > limits.maxBytes) {
-    found.push(`picture cap: ${name} is ${bytes.toLocaleString('en-US')} bytes (max ${limits.maxBytes.toLocaleString('en-US')})`);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return "jpeg";
   }
-  if (size === null) {
-    found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says)`);
-  } else if (size.width > limits.maxWidth || size.height > limits.maxHeight) {
-    found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.maxWidth}x${limits.maxHeight})`);
-  } else if (size.width < 1 || size.height < 1) {
-    found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1)`);
-  }
-  if (found.length === 0) return [];
-  const facts = size === null ? `${bytes.toLocaleString('en-US')} bytes` : `${bytes.toLocaleString('en-US')} bytes, ${size.width}x${size.height} pixels`;
-  return [
-    `main.ts: copied ${name} (${facts}), but the gate refuses it (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`,
-    ...found.map((line) => `  ${line}`),
-  ];
+  return "other";
 }
 
-/** A PNG's or a JPEG's width and height in pixels from its first bytes, or null when they are neither. */
-function pictureSize(b: Uint8Array): { width: number; height: number } | null {
-  const u16 = (at: number): number => (b[at]! << 8) | b[at + 1]!;
-  const u32 = (at: number): number => ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
-  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (b.length >= 24 && png.every((v, i) => b[i] === v) && String.fromCharCode(...b.subarray(12, 16)) === 'IHDR') {
-    return { width: u32(16), height: u32(20) };
+// PNG stores width/height as big-endian uint32 at offsets 16 and 20
+// (8-byte signature, 4-byte chunk length, 4-byte "IHDR" tag).
+function pngSize(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 24 || bytes.toString("ascii", 12, 16) !== "IHDR") {
+    return null;
   }
-  if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
-  // A JPEG: walk its segments to the first frame header (SOF0–SOF15 except DHT, JPG, DAC).
-  let at = 2;
-  while (at + 9 <= b.length && b[at] === 0xff) {
-    const m = b[at + 1]!;
-    if (m === 0xff) at += 1;
-    else if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) at += 2;
-    else if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: u16(at + 7), height: u16(at + 5) };
-    else if (m === 0xd9 || m === 0xda) return null;
-    else at += 2 + u16(at + 2);
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+// JPEG stores dimensions in a Start-Of-Frame segment (SOF0/SOF2 and
+// siblings). Walk the marker stream until one is found.
+function jpegSize(bytes: Buffer): { width: number; height: number } | null {
+  let pos = 2; // skip the SOI marker
+  while (pos + 9 < bytes.length) {
+    if (bytes[pos] !== 0xff) {
+      pos += 1;
+      continue;
+    }
+    const marker = bytes[pos + 1];
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      pos += 2;
+      continue;
+    }
+    if (marker === 0xda) {
+      return null; // start of scan: no SOF before the image data
+    }
+    const segmentLen = bytes.readUInt16BE(pos + 2);
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xcf) &&
+      marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isSof) {
+      return {
+        height: bytes.readUInt16BE(pos + 5),
+        width: bytes.readUInt16BE(pos + 7),
+      };
+    }
+    pos += 2 + segmentLen;
   }
   return null;
 }
+
+function measure(bytes: Buffer): { kind: PictureKind; width: number | null; height: number | null } {
+  const kind = sniffKind(bytes);
+  let dims: { width: number; height: number } | null = null;
+  if (kind === "png") dims = pngSize(bytes);
+  if (kind === "jpeg") dims = jpegSize(bytes);
+  return { kind, width: dims?.width ?? null, height: dims?.height ?? null };
+}
+
+// Returns one message per violated limit, or an empty list when the
+// picture is within every limit.
+function gateViolations(label: string, bytes: Buffer): string[] {
+  const problems: string[] = [];
+  const { kind, width, height } = measure(bytes);
+  if (kind === "other") {
+    problems.push(`${label}: not a PNG or JPEG image`);
+    return problems; // without a known format there is nothing more to measure
+  }
+  if (bytes.length > MAX_BYTES) {
+    problems.push(`${label}: file is ${bytes.length} bytes, over the ${MAX_BYTES} byte limit`);
+  }
+  if (width === null || height === null) {
+    problems.push(`${label}: could not read ${kind.toUpperCase()} dimensions`);
+    return problems;
+  }
+  if (width > MAX_SIDE || height > MAX_SIDE) {
+    problems.push(`${label}: image is ${width}x${height}, over the ${MAX_SIDE}x${MAX_SIDE} limit`);
+  }
+  return problems;
+}
+
+const sourceBytes = readFileSync(sourcePath);
+
+const failures = new Set<string>();
+for (const problem of gateViolations("source entry.png", sourceBytes)) {
+  failures.add(problem);
+}
+
+mkdirSync(outDir, { recursive: true });
+copyFileSync(sourcePath, destPath);
+
+// Re-check the file that actually landed in the output directory.
+const copiedBytes = readFileSync(destPath);
+for (const problem of gateViolations("output entry.png", copiedBytes)) {
+  failures.add(problem);
+}
+
+if (failures.size > 0) {
+  for (const problem of failures) {
+    console.error(problem);
+  }
+  console.error(`entry.png failed ${failures.size} gate limit(s); copied anyway, exiting 1`);
+  process.exit(1);
+}
+
+console.log(`entry.png copied to ${destPath} (${copiedBytes.length} bytes, within all gate limits)`);
