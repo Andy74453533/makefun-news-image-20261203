@@ -4,8 +4,9 @@
 // /output:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 //
 // The gate takes a whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels.
-// This program copies the file either way, but prints each limit entry.png is
-// past to stderr first, so a local run shows a problem before you submit.
+// This program copies the file, then checks it against those limits; when
+// entry.png is past any of them it prints each violation to stderr and exits
+// non-zero, so a bad picture fails loudly instead of silently passing.
 
 import { copyFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,8 +20,14 @@ const dest = join(outDir, 'entry.png');
 mkdirSync(outDir, { recursive: true });
 copyFileSync(source, dest);
 
-for (const line of pictureRefusals(source, { maxBytes: 1048576, maxWidth: 1024, maxHeight: 1024 })) {
+const refusals = pictureRefusals(source, { maxBytes: 1048576, maxWidth: 1024, maxHeight: 1024 });
+for (const line of refusals) {
   console.error(line);
+}
+// A picture past a gate limit must not pass as a good entry: refuse it here
+// with a non-zero exit instead of silently handing the grader a bad file.
+if (refusals.length > 0) {
+  process.exit(1);
 }
 
 // ---- picture limits: the same checks the gate applies to entry.png ----
